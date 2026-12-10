@@ -12,8 +12,7 @@ Vcs-Git: https://github.com/regolith-linux/regolith-tools.git
 Package: regolith-convert-to-debian
 Architecture: all
 Depends: ${misc:Depends},
-    apt,
-    dpkg
+    apt
 Description: Convert a Regolith system from Ubuntu to Debian
  This package contains regolith-convert-to-debian, which moves a Regolith
  desktop installed on Ubuntu 26.04 to Debian forky in a single pass. The
