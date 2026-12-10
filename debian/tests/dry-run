@@ -1,0 +1,55 @@
+#!/bin/bash
+# Dry runs and early faults against local signed archives, in a throwaway
+# root: the report lines, and nothing changed afterwards.
+set -eu -o pipefail
+. "$(dirname "$0")/lib/sandbox.sh"
+
+make_ubuntu_system
+make_archives
+BEFORE=$(snapshot)
+
+run_tool --yes --dry-run "${LOCAL_MIRRORS[@]}"
+expect_status 0 "dry run"
+expect_report "dry run"
+[ "$(snapshot)" = "$BEFORE" ] || fail "dry run: the system changed"
+[ ! -e "$R/var/lib/regolith-convert-to-debian" ] || fail "dry run: left its work directory behind"
+pass "dry run"
+
+# A Debian mirror that cannot be read: fault before any change, status 3.
+run_tool --yes "${LOCAL_MIRRORS[@]}" --debian-mirror file:/srv/nowhere
+expect_fault "unreadable mirror" "cannot read the Debian archive at file:/srv/nowhere" "$BEFORE"
+
+# A keyring that does not sign the archive.
+mkdir -p "$R/srv/keys"
+(
+    GNUPGHOME=$(mktemp -d /tmp/rctd-gpg2.XXXXXX)
+    export GNUPGHOME
+    gpg --batch --quiet --passphrase '' --quick-gen-key "Someone else <other@example.invalid>" ed25519 sign never 2>/dev/null
+    gpg --batch --export > "$R/srv/keys/other.gpg"
+    gpgconf --kill all >/dev/null 2>&1 || true
+    rm -rf "$GNUPGHOME"
+)
+BEFORE=$(snapshot)
+run_tool --yes "${LOCAL_MIRRORS[@]}" --debian-keyring /srv/keys/other.gpg
+expect_fault "wrong keyring" "cannot read the Debian archive" "$BEFORE"
+
+# A package the conversion needs is missing from the pool.
+mv "$R/srv/debian/pool/main/coreutils_9.7-3_all.deb" "$R/srv/coreutils.deb.away"
+run_tool --yes "${LOCAL_MIRRORS[@]}"
+expect_fault "missing package file" "could not fetch every package" "$BEFORE"
+mv "$R/srv/coreutils.deb.away" "$R/srv/debian/pool/main/coreutils_9.7-3_all.deb"
+
+# Answering no at the prompt is a decline. The prompt needs a terminal, which
+# the testbed may not offer; script(1) provides one when it is available.
+if command -v script >/dev/null 2>&1; then
+    RC=0
+    echo n | script -qec "chroot '$R' $TOOL --debian-mirror file:/srv/debian --debian-keyring /srv/keys/test.gpg --regolith-mirror file:/srv/regolith" /dev/null \
+        > /dev/null 2>&1 || RC=$?
+    if [ "$RC" = 2 ]; then
+        [ "$(snapshot)" = "$BEFORE" ] || fail "answer no: the system changed"
+        pass "answer no at the prompt"
+    else
+        echo "skip: no usable terminal for the prompt (status $RC)"
+        [ "$(snapshot)" = "$BEFORE" ] || fail "answer no: the system changed"
+    fi
+fi

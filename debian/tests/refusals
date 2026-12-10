@@ -1,0 +1,84 @@
+#!/bin/bash
+# Each pre-flight refusal, run in a throwaway root: status 2, one line on
+# stderr, nothing changed.
+set -eu -o pipefail
+. "$(dirname "$0")/lib/sandbox.sh"
+
+make_ubuntu_system
+installed_pkg base-files 14ubuntu5
+: > "$R/usr/share/keyrings/debian-archive-keyring.gpg"
+cat > "$R/etc/apt/sources.list.d/regolith.list" <<'SRC'
+deb [signed-by=/usr/share/keyrings/regolith-archive-keyring.gpg] https://archive.regolith-desktop.com/ubuntu/unstable resolute main
+SRC
+
+reset_state() {
+    write_os_release ubuntu 26.04 resolute
+    BEFORE=$(snapshot)
+}
+
+reset_state
+run_tool --yes --dry-run --resume
+expect_decline "resume without a record" "no stopped conversion to resume" "$BEFORE"
+
+run_tool --dry-run
+expect_decline "no terminal and no --yes" "standard input is not a terminal" "$BEFORE"
+
+write_os_release ubuntu 24.04 noble; BEFORE=$(snapshot)
+run_tool --yes --dry-run
+expect_decline "other Ubuntu release" "only Ubuntu 26.04" "$BEFORE"
+
+write_os_release debian 14 forky; BEFORE=$(snapshot)
+run_tool --yes --dry-run
+expect_decline "already Debian" "already runs Debian" "$BEFORE"
+
+write_os_release fedora 43 ""; BEFORE=$(snapshot)
+run_tool --yes --dry-run
+expect_decline "not Ubuntu" "does not identify as Ubuntu" "$BEFORE"
+
+mv "$R/etc/os-release" "$R/etc/os-release.away"; BEFORE=$(snapshot)
+run_tool --yes --dry-run
+expect_decline "no os-release" "os-release is missing" "$BEFORE"
+mv "$R/etc/os-release.away" "$R/etc/os-release"
+reset_state
+
+rm "$R/usr/share/keyrings/debian-archive-keyring.gpg"; BEFORE=$(snapshot)
+run_tool --yes --dry-run
+expect_decline "default keyring missing" "debian-archive-keyring.gpg is missing; pass --debian-keyring" "$BEFORE"
+: > "$R/usr/share/keyrings/debian-archive-keyring.gpg"
+
+cat > "$R/etc/apt/sources.list.d/regolith-stable.sources" <<'SRC'
+Types: deb
+URIs: https://archive.regolith-desktop.com/ubuntu/stable/
+Suites: resolute
+Components: v3.5
+SRC
+reset_state
+run_tool --yes --dry-run
+expect_decline "Regolith stage without a Debian side" "use the stable stage; pass --regolith-stage" "$BEFORE"
+rm "$R/usr/share/keyrings/debian-archive-keyring.gpg"; BEFORE=$(snapshot)
+run_tool --yes --dry-run --debian-keyring /srv/keys/none.gpg
+expect_decline "a given keyring skips the default-keyring check" "use the stable stage" "$BEFORE"
+: > "$R/usr/share/keyrings/debian-archive-keyring.gpg"
+rm "$R/etc/apt/sources.list.d/regolith-stable.sources"
+reset_state
+
+installed_pkg firefox 1:1snap1-0ubuntu7
+installed_pkg linux-image-generic 6.17.0.5.5
+sed -i 's/^Status: install ok installed$/Status: hold ok installed/' "$R/var/lib/dpkg/status"
+sed -i '/^Package: base-files$/,/^$/ s/^Status: hold/Status: install/' "$R/var/lib/dpkg/status"
+reset_state
+run_tool --yes --dry-run
+expect_decline "held packages" "held packages must be released first: firefox linux-image-generic" "$BEFORE"
+sed -i 's/^Status: hold ok installed$/Status: install ok installed/' "$R/var/lib/dpkg/status"
+
+sed -i '/^Package: firefox$/,/^$/ s/^Status: .*/Status: install ok half-configured/' "$R/var/lib/dpkg/status"
+reset_state
+run_tool --yes --dry-run
+expect_decline "broken packages" "packages are incomplete or broken: firefox" "$BEFORE"
+sed -i '/^Package: firefox$/,/^$/ s/^Status: .*/Status: install ok installed/' "$R/var/lib/dpkg/status"
+
+mkdir -p "$R/var/lib/regolith-convert-to-debian"
+printf 'version=1\nphase=packages\n' > "$R/var/lib/regolith-convert-to-debian/state"
+reset_state
+run_tool --yes --dry-run
+expect_decline "a stopped conversion needs --resume" "run again with --resume" "$BEFORE"

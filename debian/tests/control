@@ -1,0 +1,31 @@
+Tests: cli
+Depends: regolith-convert-to-debian,
+         util-linux
+Restrictions: allow-stderr
+
+Tests: refusals
+Depends: regolith-convert-to-debian,
+         apt,
+         dpkg,
+         findutils,
+         gawk | mawk
+Restrictions: needs-root, allow-stderr
+
+Tests: dry-run
+Depends: regolith-convert-to-debian,
+         apt,
+         apt-utils,
+         dpkg,
+         gnupg,
+         gpg-agent,
+         bsdutils
+Restrictions: needs-root, allow-stderr
+
+Tests: convert
+Depends: regolith-convert-to-debian,
+         apt,
+         apt-utils,
+         dpkg,
+         gnupg,
+         gpg-agent
+Restrictions: needs-root, allow-stderr

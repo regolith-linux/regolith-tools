@@ -1,0 +1,22 @@
+Source: regolith-tools
+Section: admin
+Priority: optional
+Maintainer: Regolith Linux <regolith.linux@gmail.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://github.com/regolith-linux/regolith-tools
+Vcs-Browser: https://github.com/regolith-linux/regolith-tools
+Vcs-Git: https://github.com/regolith-linux/regolith-tools.git
+
+Package: regolith-convert-to-debian
+Architecture: all
+Depends: ${misc:Depends},
+    apt
+Description: Convert a Regolith system from Ubuntu to Debian
+ This package contains regolith-convert-to-debian, which moves a Regolith
+ desktop installed on Ubuntu 26.04 to Debian forky in a single pass. The
+ package sources switch to Debian and to Regolith's Debian archive, the
+ installed packages move to their Debian versions, and the system identity
+ files end up saying Debian. Nothing depends on this package; install it
+ only to perform a conversion.

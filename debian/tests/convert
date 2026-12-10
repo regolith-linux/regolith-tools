@@ -1,0 +1,85 @@
+#!/bin/bash
+# Full conversions of a throwaway root: once in one pass, and once with a
+# package that fails to configure, finished with --resume.
+set -eu -o pipefail
+. "$(dirname "$0")/lib/sandbox.sh"
+
+status_of() {
+    # shellcheck disable=SC2016 # dpkg-query fields, not shell expansions
+    in_root dpkg-query -W -f='${db:Status-Status} ${Version}' "$1" 2>/dev/null || true
+}
+
+check_converted() {
+    local what=$1
+    local want_sources
+    want_sources=$(printf 'Types: deb deb-src\nURIs: file:/srv/debian\nSuites: forky\nComponents: main contrib non-free non-free-firmware\nSigned-By: /srv/keys/test.gpg')
+    [ "$(cat "$R/etc/apt/sources.list.d/debian.sources")" = "$want_sources" ] || {
+        cat "$R/etc/apt/sources.list.d/debian.sources" >&2; fail "$what: debian.sources"; }
+    grep -qx 'Enabled: no' "$R/etc/apt/sources.list.d/ubuntu.sources" || fail "$what: Ubuntu entry still enabled"
+    grep -qx 'Enabled: no' "$R/etc/apt/sources.list.d/ppa.sources" || fail "$what: PPA still enabled"
+    grep -qx '# disabled by regolith-convert-to-debian: deb \[signed-by=/usr/share/keyrings/example-ppa.gpg\] https://example.invalid/apt stable main' \
+        "$R/etc/apt/sources.list.d/example.list" || fail "$what: one-line third-party entry not disabled"
+    grep -qx 'deb \[arch=amd64,arm64 signed-by=/usr/share/keyrings/regolith-archive-keyring.gpg\] file:/srv/regolith/debian/unstable testing main' \
+        "$R/etc/apt/sources.list.d/regolith.list" || { cat "$R/etc/apt/sources.list.d/regolith.list" >&2; fail "$what: Regolith entry not redirected"; }
+    cmp -s "$R/var/backups/regolith-convert-to-debian/apt/sources.list.d/ubuntu.sources" "$ORIG/apt/sources.list.d/ubuntu.sources" ||
+        fail "$what: /etc/apt backup missing or different"
+    diff -r "$R/etc/apt/preferences.d" "$ORIG/apt/preferences.d" >/dev/null || fail "$what: preferences.d changed"
+
+    [ "$(status_of coreutils)" = "installed 9.7-3" ] || fail "$what: coreutils is '$(status_of coreutils)'"
+    [ "$(status_of base-files)" = "installed 14" ] || fail "$what: base-files is '$(status_of base-files)'"
+    [ "$(status_of regolith-desktop)" = "installed 3.5.1-1" ] || fail "$what: regolith-desktop is '$(status_of regolith-desktop)'"
+    [ "$(status_of regolith-session-common)" = "installed 1.3.1-1" ] || fail "$what: regolith-session-common"
+    [ "$(status_of jq)" = "installed 1.8.0-1" ] || fail "$what: jq should follow Debian, not the PPA ('$(status_of jq)')"
+    [ "$(status_of ppa-tool)" = "installed 2.0~ppa1" ] || fail "$what: ppa-tool was not kept"
+    [ "$(status_of debian-archive-keyring)" = "installed 2025.1" ] || fail "$what: Debian keyring"
+    local gone
+    for gone in gnu-coreutils ubuntu-keyring ubuntu-tool regolith-ubuntu-schemas; do
+        case "$(status_of "$gone")" in
+            installed*|half*|unpacked*|config-files*) fail "$what: $gone is still there ($(status_of "$gone"))" ;;
+        esac
+    done
+    in_root apt-mark showmanual | grep -qx libkeepme1 || fail "$what: libkeepme1 not marked as wanted"
+
+    [ "$(readlink "$R/etc/dpkg/origins/default")" = debian ] || fail "$what: dpkg origin"
+    cmp -s "$R/etc/os-release" "$R/usr/lib/os-release" || fail "$what: os-release"
+    grep -qx 'ID=debian' "$R/etc/os-release" || fail "$what: os-release ID"
+    grep -qx 'VERSION_CODENAME=forky' "$R/etc/os-release" || fail "$what: os-release codename"
+    [ -e "$R/etc/ubuntu-tool.conf" ] || fail "$what: edited conffile was deleted"
+    [ ! -e "$R/etc/ubuntu-pristine.conf" ] || fail "$what: unedited obsolete conffile was kept"
+
+    [ -z "$(in_root dpkg --audit)" ] || fail "$what: dpkg --audit reports problems"
+    in_root apt-get check >/dev/null 2>&1 || fail "$what: apt-get check fails"
+    [ ! -e "$R/var/lib/regolith-convert-to-debian/state" ] || fail "$what: resume record left behind"
+    pass "$what: finished state"
+
+    local after
+    after=$(snapshot)
+    run_tool --yes "${LOCAL_MIRRORS[@]}"
+    expect_decline "$what: running again" "already runs Debian" "$after"
+}
+
+prepare() {
+    make_ubuntu_system
+    make_archives
+    ORIG=$(mktemp -d)
+    cleanup_dirs+=("$ORIG")
+    cp -a "$R/etc/apt" "$ORIG/apt"
+}
+
+# One pass.
+prepare
+run_tool --yes "${LOCAL_MIRRORS[@]}"
+expect_status 0 "conversion"
+expect_report "conversion"
+check_converted "conversion"
+
+# A package fails to configure once; --resume finishes the job.
+FAIL_ONCE=1 prepare
+touch "$R/etc/regolith-fail-once"
+run_tool --yes "${LOCAL_MIRRORS[@]}"
+expect_status 4 "interrupted conversion"
+[ -f "$R/var/lib/regolith-convert-to-debian/state" ] || fail "interrupted conversion: no resume record"
+pass "interrupted conversion stops with status 4"
+run_tool --yes --resume "${LOCAL_MIRRORS[@]}"
+expect_status 0 "resumed conversion"
+check_converted "resumed conversion"

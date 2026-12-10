@@ -1,0 +1,66 @@
+#!/bin/bash
+# Argument parsing, the package payload, and the non-root refusal. Every case
+# here stops before the tool looks at the system, so it runs on the testbed.
+set -eu -o pipefail
+
+TOOL=/usr/sbin/regolith-convert-to-debian
+PREFIX="regolith-convert-to-debian:"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# The payload: one program, mode 0755, owned by this package only.
+[ -f "$TOOL" ] || fail "$TOOL is missing"
+[ "$(stat -c %a "$TOOL")" = 755 ] || fail "$TOOL is not mode 0755"
+[ "$(dpkg-query -S "$TOOL" | cut -d: -f1)" = regolith-convert-to-debian ] ||
+    fail "$TOOL does not belong to regolith-convert-to-debian"
+bash -n "$TOOL" || fail "$TOOL does not parse"
+pass "payload"
+
+# Runs the tool as an unprivileged user when the test runs as root, so a
+# mistake in this test can never start a conversion.
+run() {
+    RC=0
+    if [ "$(id -u)" = 0 ]; then
+        setpriv --reuid=nobody --regid=nogroup --clear-groups "$TOOL" "$@" < /dev/null > "$OUT" 2> "$ERR" || RC=$?
+    else
+        "$TOOL" "$@" < /dev/null > "$OUT" 2> "$ERR" || RC=$?
+    fi
+}
+
+OUT=$(mktemp) ERR=$(mktemp)
+trap 'rm -f "$OUT" "$ERR"' EXIT
+
+expect_usage_error() {
+    local what=$1 pattern=$2
+    shift 2
+    run "$@"
+    [ "$RC" = 2 ] || { cat "$ERR" >&2; fail "$what: exit status $RC, expected 2"; }
+    [ ! -s "$OUT" ] || fail "$what: printed on standard output"
+    [ "$(wc -l < "$ERR")" -eq 1 ] || { cat "$ERR" >&2; fail "$what: expected one line on stderr"; }
+    grep -q "^$PREFIX" "$ERR" || fail "$what: stderr lacks the prefix"
+    grep -Eq -- "$pattern" "$ERR" || { cat "$ERR" >&2; fail "$what: stderr does not match /$pattern/"; }
+    pass "$what"
+}
+
+expect_usage_error "unknown option" "unknown argument '--frobnicate'.*usage:" --frobnicate
+expect_usage_error "--help is not an option" "unknown argument '--help'.*usage: regolith-convert-to-debian \[--debian-mirror URL\]" --help
+expect_usage_error "positional argument" "unknown argument 'forky'" forky
+expect_usage_error "missing mirror value" "option --debian-mirror needs a value" --debian-mirror
+expect_usage_error "missing keyring value" "option --debian-keyring needs a value" --yes --debian-keyring
+expect_usage_error "option as a value" "option --regolith-mirror needs a value" --regolith-mirror --yes
+expect_usage_error "empty value" "option --debian-mirror needs a value" --debian-mirror=
+expect_usage_error "unknown stage" "unknown Regolith stage 'stable'" --regolith-stage stable
+expect_usage_error "unknown stage after =" "unknown Regolith stage 'nightly'" --regolith-stage=nightly
+expect_usage_error "bad option after good ones" "unknown argument '-y'" --yes --dry-run -y
+
+if [ "$(id -u)" = 0 ]; then
+    run --dry-run --yes
+    [ "$RC" = 2 ] || fail "non-root: exit status $RC, expected 2"
+    grep -q "^$PREFIX must be run as root" "$ERR" || { cat "$ERR" >&2; fail "non-root: wrong message"; }
+    pass "non-root refusal"
+    run --debian-mirror=file:/srv/debian --regolith-stage=testing --resume --dry-run
+    [ "$RC" = 2 ] || fail "non-root with every option: exit status $RC, expected 2"
+    grep -q "must be run as root" "$ERR" || fail "non-root with every option: not declined"
+    pass "every option parses"
+fi

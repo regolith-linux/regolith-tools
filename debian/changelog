@@ -1,0 +1,7 @@
+regolith-tools (0.1.0-1) noble; urgency=medium
+
+  * Initial release.
+  * feat: add regolith-convert-to-debian, which converts a Regolith desktop
+    on Ubuntu 26.04 into Debian forky in one pass
+
+ -- Regolith Linux <regolith.linux@gmail.com>  Thu, 10 Dec 2026 10:36:12 -0800
